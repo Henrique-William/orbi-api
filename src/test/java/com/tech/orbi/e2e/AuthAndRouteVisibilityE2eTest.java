@@ -305,4 +305,70 @@ class AuthAndRouteVisibilityE2eTest extends AbstractOrbiE2ETest {
 
         assertThat(routeRepository.findById(route.getId())).isPresent();
     }
+
+    @Test
+    void t1_driverOnlySeesAssignedRoutes_andCannotAccessOtherDriversRoutes() throws Exception {
+        DriverSession driver1 = seedDriverWithLogin("driver.one", "Pass123!");
+        DriverSession driver2 = seedDriverWithLogin("driver.two", "Pass123!");
+        UserSession admin = seedUserWithLogin("admin.vis.test", Role.Values.ADMIN.name(), "AdminPass1!");
+        UserSession basic = seedUserWithLogin("basic.vis.test", Role.Values.BASIC.name(), "BasicPass1!");
+
+        // Rota 1 atribuída ao driver1
+        Route route1 = seedRoute(driver1.driver(), basic.user(), RouteStatus.ASSIGNED, 2);
+        seedDelivery(route1, 1, "Rua do Driver 1, 100", DeliveryStatus.TO_BE_DELIVERED);
+
+        // Rota 2 atribuída ao driver2
+        Route route2 = seedRoute(driver2.driver(), basic.user(), RouteStatus.ASSIGNED, 2);
+        seedDelivery(route2, 1, "Rua do Driver 2, 200", DeliveryStatus.TO_BE_DELIVERED);
+
+        // Rota 3 não atribuída (CREATED)
+        Route route3 = seedRoute(null, basic.user(), RouteStatus.CREATED, 1);
+        seedDelivery(route3, 1, "Rua Sem Motorista, 300", DeliveryStatus.TO_BE_DELIVERED);
+
+        // 1. Driver 1 lista rotas: deve retornar SOMENTE route1 (tamanho 1)
+        mockMvc.perform(get("/api/route")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + driver1.jwt()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].id").value(route1.getId()));
+
+        // 2. Driver 2 lista rotas: deve retornar SOMENTE route2 (tamanho 1)
+        mockMvc.perform(get("/api/route")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + driver2.jwt()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].id").value(route2.getId()));
+
+        // 3. Admin lista rotas: deve retornar TODAS as 3 rotas
+        mockMvc.perform(get("/api/route")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin.jwt()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(3)));
+
+        // 4. Basic (gestor web) lista rotas: deve retornar TODAS as 3 rotas
+        mockMvc.perform(get("/api/route")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + basic.jwt()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(3)));
+
+        // 5. Driver 1 tenta acessar detalhes da sua própria rota (route1): Sucesso 200
+        mockMvc.perform(get("/api/route/{id}", route1.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + driver1.jwt()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(route1.getId()));
+
+        // 6. Driver 1 tenta acessar detalhes da rota do Driver 2 (route2): Proibido 403
+        mockMvc.perform(get("/api/route/{id}", route2.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + driver1.jwt()))
+                .andExpect(status().isForbidden());
+
+        // 7. Driver 1 tenta acessar entregas da rota do Driver 2: Proibido 403
+        mockMvc.perform(get("/api/deliveries/route/{routeId}", route2.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + driver1.jwt()))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/route/{id}/deliveries", route2.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + driver1.jwt()))
+                .andExpect(status().isForbidden());
+    }
 }

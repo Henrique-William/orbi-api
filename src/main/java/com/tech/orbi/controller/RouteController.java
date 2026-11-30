@@ -198,8 +198,18 @@ public class RouteController {
                 route.setStatus(RouteStatus.IN_PROGRESS);
             }
             case IN_PROGRESS -> {
-                route.setStatus(RouteStatus.COMPLETED);
-                route.setFinalizedAt(LocalDateTime.now());
+                List<Delivery> deliveries = deliveryRepository.findByRouteId(route.getId());
+                boolean hasPending = deliveries != null && deliveries.stream()
+                        .anyMatch(d -> d.getStatus() != DeliveryStatus.DELIVERED
+                                && d.getStatus() != DeliveryStatus.CANCELLED
+                                && d.getStatus() != DeliveryStatus.SKIPPED);
+
+                if (hasPending) {
+                    route.setStatus(RouteStatus.IN_PROGRESS);
+                } else {
+                    route.setStatus(RouteStatus.COMPLETED);
+                    route.setFinalizedAt(LocalDateTime.now());
+                }
             }
             case COMPLETED, CANCELLED ->
                     throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A rota já foi finalizada.");
@@ -326,8 +336,14 @@ public class RouteController {
     }
 
     @GetMapping
-    public ResponseEntity<List<RouteResponseDto>> getAllRoutes() {
-        var routes = routeRepository.findAll();
+    public ResponseEntity<List<RouteResponseDto>> getAllRoutes(Authentication authentication) {
+        List<Route> routes;
+        if (isDriver(authentication)) {
+            UUID driverUserId = getUserIdFromAuthentication(authentication);
+            routes = driverUserId != null ? routeRepository.findByDriver_UserId(driverUserId) : List.of();
+        } else {
+            routes = routeRepository.findAll();
+        }
         routes.forEach(this::ensureRouteMetrics);
         var response = routes.stream()
                 .map(this::toDto)
@@ -335,14 +351,23 @@ public class RouteController {
         return ResponseEntity.ok(response);
     }
 
+    public ResponseEntity<List<RouteResponseDto>> getAllRoutes() {
+        return getAllRoutes(null);
+    }
+
     @GetMapping("/{id}")
-    public ResponseEntity<RouteResponseDto> getRouteById(@PathVariable Long id) {
+    public ResponseEntity<RouteResponseDto> getRouteById(@PathVariable Long id, Authentication authentication) {
         return routeRepository.findById(id)
                 .map(route -> {
+                    validateRouteAccess(route, authentication);
                     ensureRouteMetrics(route);
                     return ResponseEntity.ok(toDto(route));
                 })
                 .orElse(ResponseEntity.notFound().build());
+    }
+
+    public ResponseEntity<RouteResponseDto> getRouteById(Long id) {
+        return getRouteById(id, null);
     }
 
     private void ensureRouteMetrics(Route route) {
@@ -371,14 +396,27 @@ public class RouteController {
     }
 
     @GetMapping("/{id}/directions")
-    public ResponseEntity<RouteDirectionsDto> getRouteDirections(@PathVariable Long id) {
+    public ResponseEntity<RouteDirectionsDto> getRouteDirections(@PathVariable Long id, Authentication authentication) {
+        if (isDriver(authentication)) {
+            Route route = routeRepository.findById(id)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Rota não encontrada"));
+            validateRouteAccess(route, authentication);
+        }
         return ResponseEntity.ok(routeService.getDirections(id));
     }
 
+    public ResponseEntity<RouteDirectionsDto> getRouteDirections(Long id) {
+        return getRouteDirections(id, null);
+    }
+
     @GetMapping("/{id}/deliveries")
-    public ResponseEntity<List<DeliveryDto>> getRouteDeliveries(@PathVariable Long id) {
+    public ResponseEntity<List<DeliveryDto>> getRouteDeliveries(@PathVariable Long id, Authentication authentication) {
         if (!routeRepository.existsById(id)) {
             return ResponseEntity.notFound().build();
+        }
+
+        if (isDriver(authentication)) {
+            routeRepository.findById(id).ifPresent(route -> validateRouteAccess(route, authentication));
         }
 
         var deliveries = deliveryRepository.findByRouteId(id);
@@ -387,6 +425,10 @@ public class RouteController {
                 .toList();
 
         return ResponseEntity.ok(response);
+    }
+
+    public ResponseEntity<List<DeliveryDto>> getRouteDeliveries(Long id) {
+        return getRouteDeliveries(id, null);
     }
 
     @Transactional
@@ -401,6 +443,43 @@ public class RouteController {
         routeRepository.deleteById(id);
 
         return ResponseEntity.noContent().build();
+    }
+
+    private boolean isDriver(Authentication authentication) {
+        if (authentication == null || authentication.getAuthorities() == null) {
+            return false;
+        }
+        boolean isAdmin = authentication.getAuthorities().stream()
+                .anyMatch(a -> "SCOPE_ADMIN".equals(a.getAuthority()));
+        if (isAdmin) {
+            return false;
+        }
+        return authentication.getAuthorities().stream()
+                .anyMatch(a -> "SCOPE_DRIVER".equals(a.getAuthority()));
+    }
+
+    private UUID getUserIdFromAuthentication(Authentication authentication) {
+        if (authentication != null && authentication.getPrincipal() instanceof Jwt jwt) {
+            try {
+                return UUID.fromString(jwt.getSubject());
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    private void validateRouteAccess(Route route, Authentication authentication) {
+        if (!isDriver(authentication)) {
+            return;
+        }
+        UUID driverUserId = getUserIdFromAuthentication(authentication);
+        boolean isAssigned = route.getDriver() != null
+                && route.getDriver().getUserId() != null
+                && route.getDriver().getUserId().equals(driverUserId);
+
+        if (!isAssigned) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Você não tem permissão para visualizar esta rota.");
+        }
     }
 
     private void validateRouteOwnership(Route route, Authentication authentication) {

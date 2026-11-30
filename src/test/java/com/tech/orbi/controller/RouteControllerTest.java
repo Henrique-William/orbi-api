@@ -224,6 +224,26 @@ class RouteControllerTest {
     }
 
     @Test
+    void testNextStatusWithPendingDeliveriesKeepsInProgress() {
+        Route route = new Route();
+        route.setId(10L);
+        route.setStatus(RouteStatus.IN_PROGRESS);
+        route.setDriver(driver);
+
+        Delivery pendingDelivery = new Delivery();
+        pendingDelivery.setId(101L);
+        pendingDelivery.setStatus(DeliveryStatus.TO_BE_DELIVERED);
+
+        when(routeRepository.findById(10L)).thenReturn(Optional.of(route));
+        when(deliveryRepository.findByRouteId(10L)).thenReturn(List.of(pendingDelivery));
+
+        ResponseEntity<Void> res = routeController.nextStatus(10L, null, authentication);
+        assertEquals(HttpStatus.NO_CONTENT, res.getStatusCode());
+        assertEquals(RouteStatus.IN_PROGRESS, route.getStatus());
+        assertNull(route.getFinalizedAt());
+    }
+
+    @Test
     void testAssignDriverEndpointSuccess() {
         Route route = new Route();
         route.setId(5L);

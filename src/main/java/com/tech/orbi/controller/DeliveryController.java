@@ -237,9 +237,13 @@ public class DeliveryController {
     }
 
     @GetMapping("/route/{routeId}")
-    public ResponseEntity<List<DeliveryDto>> getDeliveriesByRouteId(@PathVariable Long routeId) {
+    public ResponseEntity<List<DeliveryDto>> getDeliveriesByRouteId(@PathVariable Long routeId, Authentication authentication) {
         if (!routeRepository.existsById(routeId)) {
             return ResponseEntity.notFound().build();
+        }
+
+        if (isDriver(authentication)) {
+            routeRepository.findById(routeId).ifPresent(route -> validateRouteAccess(route, authentication));
         }
 
         var deliveries = deliveryRepository.findByRouteId(routeId);
@@ -248,6 +252,45 @@ public class DeliveryController {
                 .toList();
 
         return ResponseEntity.ok(response);
+    }
+
+    public ResponseEntity<List<DeliveryDto>> getDeliveriesByRouteId(Long routeId) {
+        return getDeliveriesByRouteId(routeId, null);
+    }
+
+    private boolean isDriver(Authentication authentication) {
+        if (authentication == null || authentication.getAuthorities() == null) {
+            return false;
+        }
+        boolean isAdmin = authentication.getAuthorities().stream()
+                .anyMatch(a -> "SCOPE_ADMIN".equals(a.getAuthority()));
+        if (isAdmin) {
+            return false;
+        }
+        return authentication.getAuthorities().stream()
+                .anyMatch(a -> "SCOPE_DRIVER".equals(a.getAuthority()));
+    }
+
+    private void validateRouteAccess(Route route, Authentication authentication) {
+        if (!isDriver(authentication)) {
+            return;
+        }
+        if (!(authentication.getPrincipal() instanceof Jwt jwt)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Você não tem permissão para visualizar as entregas desta rota.");
+        }
+        UUID driverUserId;
+        try {
+            driverUserId = UUID.fromString(jwt.getSubject());
+        } catch (Exception e) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Token inválido ou sem identificador de usuário.");
+        }
+        boolean isAssigned = route.getDriver() != null
+                && route.getDriver().getUserId() != null
+                && route.getDriver().getUserId().equals(driverUserId);
+
+        if (!isAssigned) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Você não tem permissão para visualizar as entregas desta rota.");
+        }
     }
 
     private DeliveryDto toDeliveryDto(Delivery delivery) {
