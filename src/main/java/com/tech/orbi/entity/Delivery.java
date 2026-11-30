@@ -24,6 +24,9 @@ public class Delivery {
     @Column(name = "order_number")
     private int order;
 
+    @Column(name = "original_order")
+    private Integer originalOrder;
+
     // Address and coordinates
     @Column(name = "address", columnDefinition = "TEXT")
     private String address;
@@ -33,7 +36,7 @@ public class Delivery {
     private BigDecimal longitude;
 
     @Enumerated(EnumType.STRING)
-    @Column(nullable = false)
+    @Column(name = "status", nullable = false, columnDefinition = "VARCHAR(32)")
     private DeliveryStatus status;
 
     @ManyToOne(fetch = FetchType.LAZY)

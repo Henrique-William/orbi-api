@@ -72,6 +72,8 @@ class RouteControllerTest {
         lenient().when(jwt.getSubject()).thenReturn(driverId.toString());
         lenient().doReturn(jwt).when(authentication).getPrincipal();
         lenient().doReturn(List.of(new SimpleGrantedAuthority("SCOPE_BASIC"))).when(authentication).getAuthorities();
+        lenient().when(routeService.calculateRouteMetrics(any(), anyInt()))
+                .thenReturn(new RouteService.RouteMetrics(15.5, 2700, 45.0));
     }
 
     @Test
@@ -92,6 +94,7 @@ class RouteControllerTest {
             assertEquals(driver, route.getDriver());
             assertNotNull(route.getAssignedAt());
             assertEquals(2, route.getTotalStops());
+            assertEquals(2700, route.getEstimatedDurationSeconds());
             return true;
         }), argThat(deliveries -> {
             assertEquals(2, deliveries.size());
@@ -319,5 +322,28 @@ class RouteControllerTest {
         var response = routeController.getRouteDeliveries(999L);
 
         assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
+    }
+
+    @Test
+    void testOptimizeRouteWithStartAndEndLocationsDelegatesToOverloadedService() {
+        LocationDto start = new LocationDto("Empresa", -22.9056, -47.0608);
+        LocationDto stop1 = new LocationDto("Entrega 1", -22.9100, -47.0700);
+        LocationDto end = new LocationDto("Garagem Retorno", -22.9200, -47.0800);
+        List<LocationDto> stops = List.of(stop1);
+        List<LocationDto> expected = List.of(start, stop1, end);
+
+        RouteOptimizeRequestDto request = new RouteOptimizeRequestDto("Rota Teste", null, stops, start, end, true);
+        when(routeService.findBestRoute(stops, start, end, true)).thenReturn(expected);
+
+        ResponseEntity<List<LocationDto>> response = routeController.postBestRoute(request, 0);
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals(3, response.getBody().size());
+        assertEquals("Empresa", response.getBody().get(0).address());
+        assertEquals("Garagem Retorno", response.getBody().get(2).address());
+        verify(routeService).saveOptimizedRoute(argThat(route -> {
+            assertEquals(1, route.getTotalStops());
+            return true;
+        }), argThat(deliveries -> deliveries.size() == 3));
     }
 }
