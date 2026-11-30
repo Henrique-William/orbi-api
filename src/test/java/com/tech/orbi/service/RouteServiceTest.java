@@ -111,4 +111,66 @@ class RouteServiceTest {
 
         assertThrows(IllegalArgumentException.class, () -> routeService.findBestRoute(locations, 0));
     }
+
+    @Test
+    void testFindBestRouteWithSameStartAndReturnPoint() {
+        LocationDto company = new LocationDto("Empresa Central", -22.9056, -47.0608);
+        List<LocationDto> deliveries = List.of(
+                new LocationDto("Cliente A", -22.9000, -47.0540),
+                new LocationDto("Cliente B", -22.8880, -47.0620)
+        );
+
+        double[][] distances = {
+                {0.0, 2.0, 4.0},
+                {2.0, 0.0, 3.0},
+                {4.0, 3.0, 0.0}
+        };
+        when(orsClient.getDistanceMatrix(anyList())).thenReturn(distances);
+
+        List<LocationDto> result = routeService.findBestRoute(deliveries, company, null, false);
+
+        assertEquals(4, result.size());
+        assertEquals("Empresa Central", result.get(0).address());
+        assertEquals("Empresa Central", result.get(result.size() - 1).address());
+    }
+
+    @Test
+    void testFindBestRouteWithDifferentStartAndReturnPoints() {
+        LocationDto start = new LocationDto("CD Campinas", -22.9056, -47.0608);
+        LocationDto end = new LocationDto("Filial Sumaré", -22.8213, -47.2665);
+        List<LocationDto> deliveries = List.of(
+                new LocationDto("Parada 1", -22.8900, -47.1000),
+                new LocationDto("Parada 2", -22.8500, -47.1800)
+        );
+
+        double[][] distances = {
+                {0.0, 5.0, 12.0, 20.0},
+                {5.0, 0.0, 7.0, 15.0},
+                {12.0, 7.0, 0.0, 8.0},
+                {20.0, 15.0, 8.0, 0.0}
+        };
+        when(orsClient.getDistanceMatrix(anyList())).thenReturn(distances);
+
+        List<LocationDto> result = routeService.findBestRoute(deliveries, start, end, true);
+
+        assertEquals(4, result.size());
+        assertEquals("CD Campinas", result.get(0).address());
+        assertEquals("Parada 1", result.get(1).address());
+        assertEquals("Parada 2", result.get(2).address());
+        assertEquals("Filial Sumaré", result.get(3).address());
+    }
+
+    @Test
+    void testFindBestRouteWithSingleDeliveryAndDifferentStartAndReturnPoints() {
+        LocationDto start = new LocationDto("Empresa Origem", -22.9056, -47.0608);
+        LocationDto delivery = new LocationDto("Entrega Unica", -22.8900, -47.1000);
+        LocationDto end = new LocationDto("Ponto de Chegada Diferente", -22.8213, -47.2665);
+
+        List<LocationDto> result = routeService.findBestRoute(List.of(delivery), start, end, true);
+
+        assertEquals(3, result.size());
+        assertEquals("Empresa Origem", result.get(0).address());
+        assertEquals("Entrega Unica", result.get(1).address());
+        assertEquals("Ponto de Chegada Diferente", result.get(2).address());
+    }
 }

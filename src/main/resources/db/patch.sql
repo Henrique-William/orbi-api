@@ -10,12 +10,20 @@ ALTER TABLE tb_routes ADD COLUMN assigned_at DATETIME(6) NULL;
 ALTER TABLE tb_routes ADD COLUMN finalized_at DATETIME(6) NULL;
 ALTER TABLE tb_routes ADD COLUMN total_stops INT NOT NULL DEFAULT 0;
 ALTER TABLE tb_routes ADD COLUMN created_by BINARY(16) NULL;
+ALTER TABLE tb_routes ADD COLUMN estimated_duration_seconds INT NULL;
+ALTER TABLE tb_routes ADD COLUMN completed_duration_seconds BIGINT NULL;
 
 -- Garante unicidade da CNH dos motoristas
 ALTER TABLE tb_driver_profiles ADD CONSTRAINT uk_driver_cnh UNIQUE (driver_cnh);
 
 -- Adiciona coluna de details para registro de motivo de skip/cancel em tb_deliveries
 ALTER TABLE tb_deliveries ADD COLUMN details TEXT NULL;
+
+-- Adiciona coluna original_order para preservar a ordem de preenchimento pré-otimização
+ALTER TABLE tb_deliveries ADD COLUMN original_order INT NULL;
+
+-- Converte a coluna status de ENUM restrito para VARCHAR(32) para aceitar o novo status SKIPPED sem erro 500 (Data truncated)
+ALTER TABLE tb_deliveries MODIFY COLUMN status VARCHAR(32) NOT NULL;
 
 -- 2. MIGRAÇÃO DE DADOS (DML)
 
@@ -74,6 +82,14 @@ SET d.status = 'CANCELLED'
 WHERE r.status = 'CANCELLED' 
   AND d.status NOT IN ('DELIVERED', 'CANCELLED');
 
+-- 2.8 Rotas: Preencher retroativamente o tempo estimado em segundos (estimated_duration_seconds)
+UPDATE tb_routes
+SET estimated_duration_seconds = CASE 
+    WHEN total_distance > 0 THEN ROUND((total_distance / 28.0) * 3600 + total_stops * 240)
+    ELSE ROUND(total_stops * 600 + 900)
+END
+WHERE estimated_duration_seconds IS NULL OR estimated_duration_seconds = 0;
+
 -- ==============================================================================
 -- 3. TABELA DE BENCHMARK DE ALGORITMOS (IC / Orbi Ecosystem)
 -- ==============================================================================
@@ -123,4 +139,18 @@ ALTER TABLE benchmark MODIFY COLUMN total_distance_km DOUBLE NULL;
 ALTER TABLE benchmark MODIFY COLUMN total_duration_min DOUBLE NULL;
 ALTER TABLE benchmark MODIFY COLUMN total_cost DOUBLE NULL;
 ALTER TABLE benchmark MODIFY COLUMN avg_surface_factor DOUBLE NULL;
+
+-- ==============================================================================
+-- 4. ENDEREÇO E COORDENADAS DA EMPRESA (tb_company)
+-- ==============================================================================
+ALTER TABLE tb_company ADD COLUMN IF NOT EXISTS address TEXT NULL;
+ALTER TABLE tb_company ADD COLUMN IF NOT EXISTS cep VARCHAR(16) NULL;
+ALTER TABLE tb_company ADD COLUMN IF NOT EXISTS street VARCHAR(255) NULL;
+ALTER TABLE tb_company ADD COLUMN IF NOT EXISTS number VARCHAR(32) NULL;
+ALTER TABLE tb_company ADD COLUMN IF NOT EXISTS district VARCHAR(120) NULL;
+ALTER TABLE tb_company ADD COLUMN IF NOT EXISTS city VARCHAR(120) NULL;
+ALTER TABLE tb_company ADD COLUMN IF NOT EXISTS state VARCHAR(8) NULL;
+ALTER TABLE tb_company ADD COLUMN IF NOT EXISTS latitude DOUBLE NULL;
+ALTER TABLE tb_company ADD COLUMN IF NOT EXISTS longitude DOUBLE NULL;
+
 

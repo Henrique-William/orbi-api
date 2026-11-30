@@ -101,7 +101,347 @@ public class RouteService {
         return optimizedRoute;
     }
 
-    @Transactional(readOnly = true)
+    /**
+     * Calcula a melhor rota suportando ponto de partida (startLocation) e ponto de retorno (endLocation)
+     * opcionais e independentes:
+     * - Mesmo ponto de partida e retorno (ou separateReturn=false com startLocation definido): circuito fechado.
+     * - Ponto de partida e retorno distintos: caminho otimizado com extremos fixos (Partida -> Paradas -> Retorno).
+     * - Apenas partida (sem retorno): caminho aberto iniciando em startLocation e visitando todas as paradas.
+     * - Apenas retorno (sem partida): caminho aberto visitando todas as paradas e encerrando em endLocation.
+     * - Nenhum ponto de partida/retorno extra: caminho aberto visitando apenas as paradas (iniciando na primeira).
+     */
+    public List<LocationDto> findBestRoute(
+            List<LocationDto> locations,
+            LocationDto startLocation,
+            LocationDto endLocation,
+            Boolean separateReturn) {
+        if (locations == null || locations.isEmpty()) {
+            throw new IllegalArgumentException("A lista de localizações não pode ser nula ou vazia.");
+        }
+        for (LocationDto loc : locations) {
+            if (loc == null) {
+                throw new IllegalArgumentException("A lista de localizações não pode conter elementos nulos.");
+            }
+            validateCoordinate(loc.latitude(), loc.longitude(), loc.address());
+        }
+
+        LocationDto effectiveStart = isValidEndpoint(startLocation) ? startLocation : null;
+        LocationDto effectiveEnd;
+        if (Boolean.FALSE.equals(separateReturn) && !isValidEndpoint(endLocation)) {
+            effectiveEnd = effectiveStart;
+        } else if (Boolean.FALSE.equals(separateReturn) && isValidEndpoint(endLocation) && isSameLocation(effectiveStart, endLocation)) {
+            effectiveEnd = effectiveStart;
+        } else {
+            effectiveEnd = isValidEndpoint(endLocation) ? endLocation : null;
+        }
+
+        // Caso 1: Mesmo ponto de partida e retorno (circuito fechado saindo e voltando para effectiveStart)
+        if (effectiveStart != null && effectiveEnd != null && isSameLocation(effectiveStart, effectiveEnd) && !Boolean.TRUE.equals(separateReturn)) {
+            List<LocationDto> combined = new ArrayList<>(locations.size() + 1);
+            combined.add(effectiveStart);
+            for (LocationDto loc : locations) {
+                if (!isSameLocation(loc, effectiveStart)) {
+                    combined.add(loc);
+                }
+            }
+            if (combined.size() == 1) {
+                return List.of(effectiveStart, effectiveEnd);
+            }
+            return findBestRoute(combined, 0);
+        }
+
+        // Caso 2: Partida e Retorno ambos definidos (com retorno separado ou diferente da partida) -> Caminho Hamiltoniano de start para end
+        // Garante que effectiveStart seja o 1º registro (order=1) e effectiveEnd seja SEMPRE adicionado como último registro no banco
+        if (effectiveStart != null && effectiveEnd != null) {
+            if (isSameLocation(effectiveStart, effectiveEnd)) {
+                List<LocationDto> combined = new ArrayList<>(locations.size() + 1);
+                combined.add(effectiveStart);
+                for (LocationDto loc : locations) {
+                    if (!isSameLocation(loc, effectiveStart)) {
+                        combined.add(loc);
+                    }
+                }
+                if (combined.size() == 1) {
+                    return List.of(effectiveStart, effectiveEnd);
+                }
+                List<LocationDto> closedRoute = new ArrayList<>(findBestRoute(combined, 0));
+                closedRoute.set(closedRoute.size() - 1, effectiveEnd);
+                return closedRoute;
+            }
+
+            List<LocationDto> allNodes = new ArrayList<>(locations.size() + 2);
+            allNodes.add(effectiveStart); // index 0 = start
+            for (LocationDto loc : locations) {
+                if (!isSameLocation(loc, effectiveStart) && !isSameLocation(loc, effectiveEnd)) {
+                    allNodes.add(loc);
+                }
+            }
+            allNodes.add(effectiveEnd); // index m - 1 = end
+            int m = allNodes.size();
+            if (m == 2) {
+                return List.of(effectiveStart, effectiveEnd);
+            }
+            if (m == 3) {
+                // Com apenas 1 parada intermediária, a única sequência válida é: Partida -> Parada 1 -> Retorno
+                // (não requer matriz de distâncias do ORS para decidir a ordem)
+                return List.copyOf(allNodes);
+            }
+            double[][] distances = orsClient.getDistanceMatrix(allNodes);
+            validateMatrix(distances, m);
+            double[][] costMatrix = buildCostMatrixWithPruning(allNodes, distances);
+
+            int[] openPath = solveOpenPathWithFixedEndpoints(costMatrix, 0, m - 1);
+            List<LocationDto> result = new ArrayList<>(openPath.length);
+            for (int idx : openPath) {
+                result.add(allNodes.get(idx));
+            }
+            log.info("Rota otimizada com partida '{}' e retorno diferente '{}' ({} pontos totais no banco).",
+                    effectiveStart.address(), effectiveEnd.address(), result.size());
+            return result;
+        }
+
+        // Caso 3: Apenas Ponto de Partida definido (sem retorno à empresa)
+        if (effectiveStart != null) {
+            List<LocationDto> allNodes = new ArrayList<>(locations.size() + 1);
+            allNodes.add(effectiveStart); // index 0 = start
+            for (LocationDto loc : locations) {
+                if (!isSameLocation(loc, effectiveStart)) {
+                    allNodes.add(loc);
+                }
+            }
+            int m = allNodes.size();
+            if (m <= 2) {
+                return allNodes;
+            }
+            double[][] distances = orsClient.getDistanceMatrix(allNodes);
+            validateMatrix(distances, m);
+            double[][] costMatrix = buildCostMatrixWithPruning(allNodes, distances);
+            int[] openPath = solveOpenPathFromStart(costMatrix, 0);
+            List<LocationDto> result = new ArrayList<>(openPath.length);
+            for (int idx : openPath) {
+                result.add(allNodes.get(idx));
+            }
+            return result;
+        }
+
+        // Caso 4: Apenas Ponto de Retorno definido (sem partida da empresa; inicia na 1ª parada e termina no retorno)
+        if (effectiveEnd != null) {
+            List<LocationDto> allNodes = new ArrayList<>(locations.size() + 1);
+            for (LocationDto loc : locations) {
+                if (!isSameLocation(loc, effectiveEnd)) {
+                    allNodes.add(loc);
+                }
+            }
+            allNodes.add(effectiveEnd);
+            int m = allNodes.size();
+            if (m <= 2) {
+                return allNodes;
+            }
+            double[][] distances = orsClient.getDistanceMatrix(allNodes);
+            validateMatrix(distances, m);
+            double[][] costMatrix = buildCostMatrixWithPruning(allNodes, distances);
+            int[] openPath = solveOpenPathWithFixedEndpoints(costMatrix, 0, m - 1);
+            List<LocationDto> result = new ArrayList<>(openPath.length);
+            for (int idx : openPath) {
+                result.add(allNodes.get(idx));
+            }
+            return result;
+        }
+
+        // Caso 5: Nenhum ponto de partida/retorno extra (opcional desativado) -> otimiza paradas sem duplicar a primeira no fim
+        int m = locations.size();
+        if (m <= 2) {
+            return new ArrayList<>(locations);
+        }
+        double[][] distances = orsClient.getDistanceMatrix(locations);
+        validateMatrix(distances, m);
+        double[][] costMatrix = buildCostMatrixWithPruning(locations, distances);
+        int[] openPath = solveOpenPathFromStart(costMatrix, 0);
+        List<LocationDto> result = new ArrayList<>(openPath.length);
+        for (int idx : openPath) {
+            result.add(locations.get(idx));
+        }
+        return result;
+    }
+
+    private boolean isValidEndpoint(LocationDto loc) {
+        if (loc == null) return false;
+        if (!Double.isFinite(loc.latitude()) || !Double.isFinite(loc.longitude())) return false;
+        if (loc.latitude() == 0.0 && loc.longitude() == 0.0 && (loc.address() == null || loc.address().isBlank())) {
+            return false;
+        }
+        validateCoordinate(loc.latitude(), loc.longitude(), loc.address());
+        return true;
+    }
+
+    private boolean isSameLocation(LocationDto a, LocationDto b) {
+        if (a == null || b == null) return false;
+        double dLat = Math.abs(a.latitude() - b.latitude());
+        double dLng = Math.abs(a.longitude() - b.longitude());
+        return dLat < 1e-5 && dLng < 1e-5;
+    }
+
+    /**
+     * Resolve o Caminho Hamiltoniano de menor custo com início fixo em startNode e fim fixo em endNode,
+     * aplicando construção gulosa + 2-opt em caminho aberto.
+     */
+    private int[] solveOpenPathWithFixedEndpoints(double[][] costMatrix, int startNode, int endNode) {
+        int n = costMatrix.length;
+        boolean[] visited = new boolean[n];
+        int[] path = new int[n];
+        path[0] = startNode;
+        path[n - 1] = endNode;
+        visited[startNode] = true;
+        visited[endNode] = true;
+
+        int current = startNode;
+        for (int step = 1; step < n - 1; step++) {
+            int bestNext = -1;
+            double bestScore = Double.POSITIVE_INFINITY;
+            for (int cand = 0; cand < n; cand++) {
+                if (!visited[cand]) {
+                    double score = costMatrix[current][cand];
+                    if (score < bestScore) {
+                        bestScore = score;
+                        bestNext = cand;
+                    }
+                }
+            }
+            path[step] = bestNext;
+            visited[bestNext] = true;
+            current = bestNext;
+        }
+
+        // Refinamento 2-opt preservando path[0] e path[n - 1]
+        return refineOpenPathTwoOpt(path, costMatrix, true);
+    }
+
+    /**
+     * Resolve o Caminho Hamiltoniano de menor custo com início fixo em startNode e término livre.
+     */
+    private int[] solveOpenPathFromStart(double[][] costMatrix, int startNode) {
+        int n = costMatrix.length;
+        boolean[] visited = new boolean[n];
+        int[] path = new int[n];
+        path[0] = startNode;
+        visited[startNode] = true;
+
+        int current = startNode;
+        for (int step = 1; step < n; step++) {
+            int bestNext = -1;
+            double bestScore = Double.POSITIVE_INFINITY;
+            for (int cand = 0; cand < n; cand++) {
+                if (!visited[cand] && costMatrix[current][cand] < bestScore) {
+                    bestScore = costMatrix[current][cand];
+                    bestNext = cand;
+                }
+            }
+            path[step] = bestNext;
+            visited[bestNext] = true;
+            current = bestNext;
+        }
+
+        return refineOpenPathTwoOpt(path, costMatrix, false);
+    }
+
+    private int[] refineOpenPathTwoOpt(int[] initialPath, double[][] costMatrix, boolean fixedEnd) {
+        int[] path = initialPath.clone();
+        int n = path.length;
+        int maxRight = fixedEnd ? (n - 2) : (n - 1);
+        double currentCost = openPathCost(path, costMatrix);
+        boolean improved = true;
+
+        while (improved) {
+            improved = false;
+            for (int i = 1; i < maxRight; i++) {
+                for (int j = i + 1; j <= maxRight; j++) {
+                    reverseSubSegment(path, i, j);
+                    double candCost = openPathCost(path, costMatrix);
+                    if (candCost + 1e-9 < currentCost) {
+                        currentCost = candCost;
+                        improved = true;
+                    } else {
+                        reverseSubSegment(path, i, j);
+                    }
+                }
+            }
+        }
+        return path;
+    }
+
+    private double openPathCost(int[] path, double[][] costMatrix) {
+        double cost = 0.0;
+        for (int i = 0; i < path.length - 1; i++) {
+            cost += costMatrix[path[i]][path[i + 1]];
+        }
+        return cost;
+    }
+
+    public record RouteMetrics(double distanceKm, int estimatedDurationSeconds, double totalCost) {}
+
+    /**
+     * Calcula as métricas reais estimadas de uma rota (distância em km, duração em segundos e custo operacional em R$).
+     * Utiliza o OpenRouteService Directions se disponível; em caso de indisponibilidade ou falha,
+     * adota a distância geodésica com sinuosidade urbana (1.32x) e velocidade média operacional de 28 km/h,
+     * adicionando o tempo de parada/atendimento de 4 minutos (240s) por entrega.
+     */
+    public RouteMetrics calculateRouteMetrics(List<LocationDto> routeLocations, int deliveryStopsCount) {
+        if (routeLocations == null || routeLocations.size() < 2) {
+            return new RouteMetrics(0.0, 0, 0.0);
+        }
+
+        double totalDistanceKm = 0.0;
+        int estimatedDurationSeconds = 0;
+
+        // 1. Tenta obter distância e tempo viários precisos via ORS Directions
+        try {
+            List<Point> points = routeLocations.stream()
+                    .map(loc -> new Point(loc.latitude(), loc.longitude()))
+                    .toList();
+            RouteDirectionsDto directions = orsClient.getDirections(points);
+            if (directions != null && directions.distanceMeters() > 0) {
+                totalDistanceKm = Math.round((directions.distanceMeters() / 1000.0) * 100.0) / 100.0;
+                int drivingSeconds = (int) Math.round(directions.durationSeconds());
+                int dwellSeconds = Math.max(0, deliveryStopsCount) * 240;
+                estimatedDurationSeconds = Math.max(60, drivingSeconds + dwellSeconds);
+            }
+        } catch (Exception e) {
+            log.warn("Não foi possível calcular direções ORS para métricas da rota: {}. Utilizando estimativa por coordenadas.", e.getMessage());
+        }
+
+        // 2. Fallback baseado em Haversine com fator de sinuosidade viária (1.32x)
+        if (totalDistanceKm <= 0.0) {
+            double geoKm = 0.0;
+            for (int i = 0; i < routeLocations.size() - 1; i++) {
+                LocationDto a = routeLocations.get(i);
+                LocationDto b = routeLocations.get(i + 1);
+                geoKm += haversineKm(a.latitude(), a.longitude(), b.latitude(), b.longitude());
+            }
+            totalDistanceKm = Math.round(geoKm * 1.32 * 100.0) / 100.0;
+            int drivingSeconds = (int) Math.round((totalDistanceKm / 28.0) * 3600.0);
+            int dwellSeconds = Math.max(0, deliveryStopsCount) * 240;
+            estimatedDurationSeconds = Math.max(60, drivingSeconds + dwellSeconds);
+        }
+
+        // 3. Custo operacional estimado: combustível (9.5 km/l a R$ 6.10/l) + custo por parada (R$ 2.50)
+        double fuelLiters = (totalDistanceKm / 9.5) + ((estimatedDurationSeconds / 3600.0) * 0.85);
+        double totalCost = Math.round((fuelLiters * 6.10 + deliveryStopsCount * 2.50) * 100.0) / 100.0;
+
+        return new RouteMetrics(totalDistanceKm, estimatedDurationSeconds, totalCost);
+    }
+
+    private double haversineKm(double lat1, double lon1, double lat2, double lon2) {
+        final double R = 6371.0;
+        double dLat = Math.toRadians(lat2 - lat1);
+        double dLon = Math.toRadians(lon2 - lon1);
+        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
+                * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        double c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        return R * c;
+    }
+
+    @Transactional
     public RouteDirectionsDto getDirections(Long routeId) {
         Route route = routeRepository.findById(routeId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Route not found"));
@@ -116,6 +456,15 @@ public class RouteService {
                 .map(this::toPoint)
                 .toList();
         RouteDirectionsDto directions = orsClient.getDirections(points);
+
+        // Atualiza a rota com a distância e duração reais obtidas do ORS caso ainda não tenham sido salvas no banco
+        if (route.getEstimatedDurationSeconds() == null || route.getEstimatedDurationSeconds() == 0) {
+            int stopDwellSeconds = (route.getTotalStops() != null ? route.getTotalStops() : 0) * 240;
+            int totalEstimated = (int) Math.round(directions.durationSeconds()) + stopDwellSeconds;
+            route.setEstimatedDurationSeconds(totalEstimated);
+            route.setTotalDistance(directions.distanceMeters() / 1000.0);
+            routeRepository.save(route);
+        }
 
         return new RouteDirectionsDto(
                 routeId,

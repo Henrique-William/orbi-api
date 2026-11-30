@@ -6,5 +6,15 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record RouteUpdateDto(
         @JsonAlias({"name", "routeName", "code"})
-        String name
-) {}
+        String name,
+
+        @JsonAlias({"estimatedDurationSeconds", "durationSeconds", "estimatedDuration"})
+        Integer estimatedDurationSeconds,
+
+        @JsonAlias({"completedDurationSeconds", "actualDurationSeconds", "completedDuration"})
+        Long completedDurationSeconds
+) {
+    public RouteUpdateDto(String name) {
+        this(name, null, null);
+    }
+}

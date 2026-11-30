@@ -12,13 +12,26 @@ public record LocationDto(
         String recipientEmail,
         String recipientName,
         String recipientPhone,
-        String packageDetails
+        String packageDetails,
+        Integer originalIndex
 ) {
     public LocationDto(String address, double latitude, double longitude) {
-        this(address, latitude, longitude, null, null, null, null);
+        this(address, latitude, longitude, null, null, null, null, null);
     }
 
     public LocationDto(String address, double latitude, double longitude, UUID driverId) {
-        this(address, latitude, longitude, null, null, null, null);
+        this(address, latitude, longitude, null, null, null, null, null);
+    }
+
+    public LocationDto(
+            String address,
+            double latitude,
+            double longitude,
+            String recipientEmail,
+            String recipientName,
+            String recipientPhone,
+            String packageDetails
+    ) {
+        this(address, latitude, longitude, recipientEmail, recipientName, recipientPhone, packageDetails, null);
     }
 }

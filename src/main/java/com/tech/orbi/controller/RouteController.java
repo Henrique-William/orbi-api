@@ -20,6 +20,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -81,7 +82,17 @@ public class RouteController {
         }
 
         Driver driver = driverProfileOptional.orElse(null);
-        List<LocationDto> optimizedRoute = routeService.findBestRoute(locations, startIndex);
+        List<LocationDto> optimizedRoute;
+        if (request.startLocation() != null || request.endLocation() != null || request.separateReturn() != null) {
+            optimizedRoute = routeService.findBestRoute(
+                    locations,
+                    request.startLocation(),
+                    request.endLocation(),
+                    request.separateReturn()
+            );
+        } else {
+            optimizedRoute = routeService.findBestRoute(locations, startIndex);
+        }
 
         if (response != null) {
             try {
@@ -103,7 +114,13 @@ public class RouteController {
             newRoute.setStatus(RouteStatus.CREATED);
             newRoute.setAssignedAt(null);
         }
-        newRoute.setTotalStops(optimizedRoute.size());
+        int deliveryStopsCount = optimizedRoute.size() >= 3 ? optimizedRoute.size() - 2 : optimizedRoute.size();
+        newRoute.setTotalStops(deliveryStopsCount);
+
+        RouteService.RouteMetrics metrics = routeService.calculateRouteMetrics(optimizedRoute, deliveryStopsCount);
+        newRoute.setTotalDistance(metrics.distanceKm());
+        newRoute.setEstimatedDurationSeconds(metrics.estimatedDurationSeconds());
+        newRoute.setTotalCost(metrics.totalCost());
 
         if (authentication != null && authentication.getPrincipal() instanceof Jwt jwt) {
             try {
@@ -118,6 +135,7 @@ public class RouteController {
             LocationDto location = optimizedRoute.get(i);
             Delivery delivery = new Delivery();
             delivery.setOrder(i + 1);
+            delivery.setOriginalOrder(location.originalIndex() != null ? location.originalIndex() : (i + 1));
             delivery.setAddress(location.address());
             delivery.setLatitude(BigDecimal.valueOf(location.latitude()));
             delivery.setLongitude(BigDecimal.valueOf(location.longitude()));
@@ -282,10 +300,26 @@ public class RouteController {
 
         validateRouteOwnership(route, authentication);
 
-        if (dto != null && dto.name() != null) {
-            String cleanName = dto.name().trim();
-            route.setName(cleanName.isEmpty() ? null : cleanName);
-            routeRepository.save(route);
+        if (dto != null) {
+            boolean changed = false;
+            if (dto.name() != null) {
+                String cleanName = dto.name().trim();
+                route.setName(cleanName.isEmpty() ? null : cleanName);
+                changed = true;
+            }
+            if (dto.estimatedDurationSeconds() != null && dto.estimatedDurationSeconds() > 0) {
+                route.setEstimatedDurationSeconds(dto.estimatedDurationSeconds());
+                changed = true;
+            }
+            // Coluna de duração final da rota é estritamente imutável uma vez registrada
+            if (dto.completedDurationSeconds() != null && dto.completedDurationSeconds() >= 0
+                    && route.getCompletedDurationSeconds() == null) {
+                route.setCompletedDurationSeconds(dto.completedDurationSeconds());
+                changed = true;
+            }
+            if (changed) {
+                routeRepository.save(route);
+            }
         }
 
         return ResponseEntity.ok(toDto(route));
@@ -294,6 +328,7 @@ public class RouteController {
     @GetMapping
     public ResponseEntity<List<RouteResponseDto>> getAllRoutes() {
         var routes = routeRepository.findAll();
+        routes.forEach(this::ensureRouteMetrics);
         var response = routes.stream()
                 .map(this::toDto)
                 .collect(Collectors.toList());
@@ -303,8 +338,36 @@ public class RouteController {
     @GetMapping("/{id}")
     public ResponseEntity<RouteResponseDto> getRouteById(@PathVariable Long id) {
         return routeRepository.findById(id)
-                .map(route -> ResponseEntity.ok(toDto(route)))
+                .map(route -> {
+                    ensureRouteMetrics(route);
+                    return ResponseEntity.ok(toDto(route));
+                })
                 .orElse(ResponseEntity.notFound().build());
+    }
+
+    private void ensureRouteMetrics(Route route) {
+        if (route == null) return;
+        if (route.getEstimatedDurationSeconds() == null || route.getEstimatedDurationSeconds() == 0) {
+            List<Delivery> deliveries = route.getDeliveries();
+            if (deliveries != null && deliveries.size() >= 2) {
+                List<LocationDto> locs = deliveries.stream()
+                        .sorted(Comparator.comparingInt(Delivery::getOrder))
+                        .map(d -> new LocationDto(
+                                d.getAddress(),
+                                d.getLatitude() != null ? d.getLatitude().doubleValue() : 0.0,
+                                d.getLongitude() != null ? d.getLongitude().doubleValue() : 0.0
+                        ))
+                        .toList();
+                int stopsCount = route.getTotalStops() != null ? route.getTotalStops() : (locs.size() >= 3 ? locs.size() - 2 : locs.size());
+                RouteService.RouteMetrics metrics = routeService.calculateRouteMetrics(locs, stopsCount);
+                route.setTotalDistance(metrics.distanceKm());
+                route.setEstimatedDurationSeconds(metrics.estimatedDurationSeconds());
+                if (route.getTotalCost() == 0.0) {
+                    route.setTotalCost(metrics.totalCost());
+                }
+                routeRepository.save(route);
+            }
+        }
     }
 
     @GetMapping("/{id}/directions")
@@ -371,6 +434,8 @@ public class RouteController {
                 route.getTotalDistance(),
                 route.getTotalCost(),
                 route.getTotalStops(),
+                route.getEstimatedDurationSeconds(),
+                route.getCompletedDurationSeconds(),
                 route.getCreatedAt(),
                 route.getAssignedAt(),
                 route.getFinalizedAt()
@@ -388,7 +453,8 @@ public class RouteController {
                 delivery.getRecipientEmail(),
                 delivery.getDetails(),
                 delivery.getPickedUpAt(),
-                delivery.getDeliveredAt()
+                delivery.getDeliveredAt(),
+                delivery.getOriginalOrder()
         );
     }
 

@@ -261,7 +261,8 @@ public class DeliveryController {
                 delivery.getRecipientEmail(),
                 delivery.getDetails(),
                 delivery.getPickedUpAt(),
-                delivery.getDeliveredAt()
+                delivery.getDeliveredAt(),
+                delivery.getOriginalOrder()
         );
     }
 }

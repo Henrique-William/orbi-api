@@ -40,6 +40,12 @@ public class Route {
     @Column(name = "total_stops")
     private Integer totalStops;
 
+    @Column(name = "estimated_duration_seconds")
+    private Integer estimatedDurationSeconds;
+
+    @Column(name = "completed_duration_seconds")
+    private Long completedDurationSeconds;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "status")
     private RouteStatus status;

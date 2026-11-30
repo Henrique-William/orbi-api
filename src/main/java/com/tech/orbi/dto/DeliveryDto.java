@@ -15,8 +15,24 @@ public record DeliveryDto(
         String recipientEmail,
         String details,
         LocalDateTime pickedUpAt,
-        LocalDateTime deliveredAt
+        LocalDateTime deliveredAt,
+        Integer originalOrder
 ) {
+    public DeliveryDto(
+            Long id,
+            int order,
+            DeliveryStatus status,
+            String address,
+            BigDecimal latitude,
+            BigDecimal longitude,
+            String recipientEmail,
+            String details,
+            LocalDateTime pickedUpAt,
+            LocalDateTime deliveredAt
+    ) {
+        this(id, order, status, address, latitude, longitude, recipientEmail, details, pickedUpAt, deliveredAt, null);
+    }
+
     public DeliveryDto(
             Long id,
             int order,
@@ -28,7 +44,7 @@ public record DeliveryDto(
             LocalDateTime pickedUpAt,
             LocalDateTime deliveredAt
     ) {
-        this(id, order, status, address, latitude, longitude, recipientEmail, null, pickedUpAt, deliveredAt);
+        this(id, order, status, address, latitude, longitude, recipientEmail, null, pickedUpAt, deliveredAt, null);
     }
 
     public DeliveryDto(
@@ -39,6 +55,6 @@ public record DeliveryDto(
             LocalDateTime pickedUpAt,
             LocalDateTime deliveredAt
     ) {
-        this(id, order, status, address, null, null, null, null, pickedUpAt, deliveredAt);
+        this(id, order, status, address, null, null, null, null, pickedUpAt, deliveredAt, null);
     }
 }
