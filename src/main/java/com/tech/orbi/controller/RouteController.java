@@ -201,8 +201,7 @@ public class RouteController {
                 List<Delivery> deliveries = deliveryRepository.findByRouteId(route.getId());
                 boolean hasPending = deliveries != null && deliveries.stream()
                         .anyMatch(d -> d.getStatus() != DeliveryStatus.DELIVERED
-                                && d.getStatus() != DeliveryStatus.CANCELLED
-                                && d.getStatus() != DeliveryStatus.SKIPPED);
+                                && d.getStatus() != DeliveryStatus.CANCELLED);
 
                 if (hasPending) {
                     route.setStatus(RouteStatus.IN_PROGRESS);

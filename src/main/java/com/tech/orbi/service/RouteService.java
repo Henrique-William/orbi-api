@@ -213,6 +213,9 @@ public class RouteService {
             if (m <= 2) {
                 return allNodes;
             }
+            if (m == 3) {
+                return List.copyOf(allNodes);
+            }
             double[][] distances = orsClient.getDistanceMatrix(allNodes);
             validateMatrix(distances, m);
             double[][] costMatrix = buildCostMatrixWithPruning(allNodes, distances);
@@ -236,6 +239,9 @@ public class RouteService {
             int m = allNodes.size();
             if (m <= 2) {
                 return allNodes;
+            }
+            if (m == 3) {
+                return List.copyOf(allNodes);
             }
             double[][] distances = orsClient.getDistanceMatrix(allNodes);
             validateMatrix(distances, m);
@@ -278,7 +284,19 @@ public class RouteService {
         if (a == null || b == null) return false;
         double dLat = Math.abs(a.latitude() - b.latitude());
         double dLng = Math.abs(a.longitude() - b.longitude());
-        return dLat < 1e-5 && dLng < 1e-5;
+        if (dLat < 1e-5 && dLng < 1e-5) {
+            // Se as coordenadas forem (0,0), somente considera igual se o endereço também for igual
+            if (Math.abs(a.latitude()) < 1e-6 && Math.abs(a.longitude()) < 1e-6) {
+                if (a.address() != null && b.address() != null && !a.address().isBlank() && !b.address().isBlank()) {
+                    return a.address().trim().equalsIgnoreCase(b.address().trim());
+                }
+            }
+            return true;
+        }
+        if (a.address() != null && b.address() != null && !a.address().isBlank() && !b.address().isBlank()) {
+            return a.address().trim().equalsIgnoreCase(b.address().trim());
+        }
+        return false;
     }
 
     /**

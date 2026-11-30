@@ -190,7 +190,7 @@ class DeliveryControllerMockMvcTest {
         assertEquals(RouteStatus.IN_PROGRESS, midRoute.getStatus());
         assertNull(midRoute.getFinalizedAt());
 
-        // 2. Cancel second (last) stop using real Bearer JWT -> Route auto-completes COMPLETED
+        // 2. Cancel second stop using real Bearer JWT -> Route remains IN_PROGRESS because first stop was skipped and is still pending
         mockMvc.perform(patch("/api/deliveries/{id}/cancel", delivery2.getId())
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + driverToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -199,12 +199,23 @@ class DeliveryControllerMockMvcTest {
 
         Delivery d1 = deliveryRepository.findById(delivery1.getId()).orElseThrow();
         Delivery d2 = deliveryRepository.findById(delivery2.getId()).orElseThrow();
-        Route completedRoute = routeRepository.findById(route.getId()).orElseThrow();
+        Route inProgressRoute = routeRepository.findById(route.getId()).orElseThrow();
 
         assertEquals(DeliveryStatus.SKIPPED, d1.getStatus());
         assertEquals("Portão fechado", d1.getDetails());
+        assertEquals(2, d1.getOrder()); // Movido para o final da rota
         assertEquals(DeliveryStatus.CANCELLED, d2.getStatus());
         assertEquals("Cliente desistiu", d2.getDetails());
+        assertEquals(1, d2.getOrder());
+        assertEquals(RouteStatus.IN_PROGRESS, inProgressRoute.getStatus());
+        assertNull(inProgressRoute.getFinalizedAt());
+
+        // 3. Finally deliver the previously skipped stop -> Route auto-completes COMPLETED
+        mockMvc.perform(patch("/api/deliveries/{id}/delivered", delivery1.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + driverToken))
+                .andExpect(status().isNoContent());
+
+        Route completedRoute = routeRepository.findById(route.getId()).orElseThrow();
         assertEquals(RouteStatus.COMPLETED, completedRoute.getStatus());
         assertNotNull(completedRoute.getFinalizedAt());
     }
@@ -245,6 +256,13 @@ class DeliveryControllerMockMvcTest {
 
         assertEquals(DeliveryStatus.SKIPPED, deliveryRepository.findById(delivery1.getId()).orElseThrow().getStatus());
         assertEquals(DeliveryStatus.CANCELLED, deliveryRepository.findById(delivery2.getId()).orElseThrow().getStatus());
+        assertEquals(RouteStatus.IN_PROGRESS, routeRepository.findById(route.getId()).orElseThrow().getStatus());
+
+        // Finalize skipped delivery by cancelling it -> Route finishes as COMPLETED
+        mockMvc.perform(patch("/api/deliveries/{id}/cancel", delivery1.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + driverToken))
+                .andExpect(status().isNoContent());
+
         assertEquals(RouteStatus.COMPLETED, routeRepository.findById(route.getId()).orElseThrow().getStatus());
     }
 
@@ -299,8 +317,7 @@ class DeliveryControllerMockMvcTest {
 
         for (DeliveryStatus terminalStatus : List.of(
                 DeliveryStatus.DELIVERED,
-                DeliveryStatus.CANCELLED,
-                DeliveryStatus.SKIPPED)) {
+                DeliveryStatus.CANCELLED)) {
             delivery1.setStatus(terminalStatus);
             deliveryRepository.save(delivery1);
 
@@ -312,6 +329,18 @@ class DeliveryControllerMockMvcTest {
                             .header(HttpHeaders.AUTHORIZATION, "Bearer " + driverToken))
                     .andExpect(status().isBadRequest());
         }
+
+        // Para entrega SKIPPED, skip subsequente retorna 400 mas cancel é permitido (204)
+        delivery1.setStatus(DeliveryStatus.SKIPPED);
+        deliveryRepository.save(delivery1);
+
+        mockMvc.perform(patch("/api/deliveries/{id}/skip", delivery1.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + driverToken))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(patch("/api/deliveries/{id}/cancel", delivery1.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + driverToken))
+                .andExpect(status().isNoContent());
     }
 
     @Test

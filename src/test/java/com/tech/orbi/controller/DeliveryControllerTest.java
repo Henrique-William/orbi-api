@@ -22,6 +22,7 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -263,7 +264,7 @@ class DeliveryControllerTest {
     // --- skipDelivery unit tests ---
 
     @Test
-    void testSkipDeliverySuccessForAssignedDriverWithDetailsCompletesRoute() {
+    void testSkipDeliverySuccessForAssignedDriverWithDetailsKeepsRouteInProgress() {
         route.setStatus(RouteStatus.IN_PROGRESS);
         when(deliveryRepository.findById(1L)).thenReturn(Optional.of(delivery));
 
@@ -280,10 +281,9 @@ class DeliveryControllerTest {
         assertEquals(HttpStatus.NO_CONTENT, response.getStatusCode());
         assertEquals(DeliveryStatus.SKIPPED, delivery.getStatus());
         assertEquals("Cliente ausente", delivery.getDetails());
-        assertEquals(RouteStatus.COMPLETED, route.getStatus());
-        assertNotNull(route.getFinalizedAt());
+        assertEquals(RouteStatus.IN_PROGRESS, route.getStatus());
+        assertNull(route.getFinalizedAt());
         verify(deliveryRepository).save(delivery);
-        verify(routeRepository).save(route);
     }
 
     @Test
@@ -307,6 +307,90 @@ class DeliveryControllerTest {
         assertEquals(RouteStatus.IN_PROGRESS, route.getStatus());
         assertNull(route.getFinalizedAt());
         verify(routeRepository).save(route);
+    }
+
+    @Test
+    void testSkipDeliveryReordersToBeforeReturnWhenRouteHasEndpoints() {
+        route.setStatus(RouteStatus.IN_PROGRESS);
+        route.setTotalStops(2); // 4 total: start (1), stop 1 (2), stop 2 (3), return (4)
+
+        Delivery start = new Delivery();
+        start.setId(101L);
+        start.setOrder(1);
+        start.setStatus(DeliveryStatus.DELIVERED);
+
+        Delivery stop1 = new Delivery();
+        stop1.setId(1L);
+        stop1.setRoute(route);
+        stop1.setOrder(2);
+        stop1.setStatus(DeliveryStatus.IN_TRANSIT);
+
+        Delivery stop2 = new Delivery();
+        stop2.setId(2L);
+        stop2.setRoute(route);
+        stop2.setOrder(3);
+        stop2.setStatus(DeliveryStatus.TO_BE_DELIVERED);
+
+        Delivery ret = new Delivery();
+        ret.setId(102L);
+        ret.setOrder(4);
+        ret.setStatus(DeliveryStatus.TO_BE_DELIVERED);
+
+        when(deliveryRepository.findById(1L)).thenReturn(Optional.of(stop1));
+        when(deliveryRepository.findByRouteId(10L)).thenReturn(new ArrayList<>(List.of(start, stop1, stop2, ret)));
+
+        Authentication driverAuth = mockJwtAuth(driverId.toString(), "SCOPE_DRIVER");
+
+        ResponseEntity<Void> response = deliveryController.skipDelivery(
+                1L, new DeliveryDetailsDto("Ausente"), driverAuth);
+
+        assertEquals(HttpStatus.NO_CONTENT, response.getStatusCode());
+        assertEquals(DeliveryStatus.SKIPPED, stop1.getStatus());
+        assertEquals("Ausente", stop1.getDetails());
+        // stop1 should be moved to order 3, and stop2 shifted to order 2
+        assertEquals(3, stop1.getOrder());
+        assertEquals(2, stop2.getOrder());
+        assertEquals(1, start.getOrder());
+        assertEquals(4, ret.getOrder());
+        assertEquals(RouteStatus.IN_PROGRESS, route.getStatus());
+    }
+
+    @Test
+    void testSkipDeliveryReordersToAbsoluteEndWhenNoReturnEndpoint() {
+        route.setStatus(RouteStatus.IN_PROGRESS);
+        route.setTotalStops(3); // 3 customer stops: stop 1 (1), stop 2 (2), stop 3 (3)
+
+        Delivery stop1 = new Delivery();
+        stop1.setId(1L);
+        stop1.setRoute(route);
+        stop1.setOrder(1);
+        stop1.setStatus(DeliveryStatus.TO_BE_DELIVERED);
+
+        Delivery stop2 = new Delivery();
+        stop2.setId(2L);
+        stop2.setRoute(route);
+        stop2.setOrder(2);
+        stop2.setStatus(DeliveryStatus.TO_BE_DELIVERED);
+
+        Delivery stop3 = new Delivery();
+        stop3.setId(3L);
+        stop3.setRoute(route);
+        stop3.setOrder(3);
+        stop3.setStatus(DeliveryStatus.TO_BE_DELIVERED);
+
+        when(deliveryRepository.findById(1L)).thenReturn(Optional.of(stop1));
+        when(deliveryRepository.findByRouteId(10L)).thenReturn(new ArrayList<>(List.of(stop1, stop2, stop3)));
+
+        Authentication driverAuth = mockJwtAuth(driverId.toString(), "SCOPE_DRIVER");
+
+        ResponseEntity<Void> response = deliveryController.skipDelivery(1L, null, driverAuth);
+
+        assertEquals(HttpStatus.NO_CONTENT, response.getStatusCode());
+        assertEquals(DeliveryStatus.SKIPPED, stop1.getStatus());
+        assertEquals(3, stop1.getOrder());
+        assertEquals(1, stop2.getOrder());
+        assertEquals(2, stop3.getOrder());
+        assertEquals(RouteStatus.IN_PROGRESS, route.getStatus());
     }
 
     @Test
@@ -400,16 +484,37 @@ class DeliveryControllerTest {
     }
 
     @Test
-    void testCancelDeliveryWhenAlreadyCancelledOrSkippedThrowsBadRequest() {
+    void testCancelDeliveryWhenAlreadyCancelledOrDeliveredThrowsBadRequest() {
         Authentication driverAuth = mockJwtAuth(driverId.toString(), "SCOPE_DRIVER");
         when(deliveryRepository.findById(1L)).thenReturn(Optional.of(delivery));
 
-        for (DeliveryStatus terminal : List.of(DeliveryStatus.CANCELLED, DeliveryStatus.SKIPPED)) {
+        for (DeliveryStatus terminal : List.of(DeliveryStatus.CANCELLED, DeliveryStatus.DELIVERED)) {
             delivery.setStatus(terminal);
             ResponseStatusException ex = assertThrows(ResponseStatusException.class,
                     () -> deliveryController.cancelDelivery(1L, null, driverAuth));
             assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
         }
+    }
+
+    @Test
+    void testCancelDeliverySuccessWhenPreviouslySkippedCompletesRouteWhenAllTerminal() {
+        route.setStatus(RouteStatus.IN_PROGRESS);
+        delivery.setStatus(DeliveryStatus.SKIPPED);
+        when(deliveryRepository.findById(1L)).thenReturn(Optional.of(delivery));
+
+        Delivery cancelledDelivery = new Delivery();
+        cancelledDelivery.setId(1L);
+        cancelledDelivery.setStatus(DeliveryStatus.CANCELLED);
+        when(deliveryRepository.findByRouteId(10L)).thenReturn(List.of(cancelledDelivery));
+
+        Authentication driverAuth = mockJwtAuth(driverId.toString(), "SCOPE_DRIVER");
+
+        ResponseEntity<Void> response = deliveryController.cancelDelivery(1L, new DeliveryDetailsDto("Impossível entregar"), driverAuth);
+
+        assertEquals(HttpStatus.NO_CONTENT, response.getStatusCode());
+        assertEquals(DeliveryStatus.CANCELLED, delivery.getStatus());
+        assertEquals(RouteStatus.COMPLETED, route.getStatus());
+        assertNotNull(route.getFinalizedAt());
     }
 
     @Test
@@ -473,12 +578,34 @@ class DeliveryControllerTest {
         Authentication driverAuth = mockJwtAuth(driverId.toString(), "SCOPE_DRIVER");
         when(deliveryRepository.findById(1L)).thenReturn(Optional.of(delivery));
 
-        for (DeliveryStatus terminal : List.of(DeliveryStatus.DELIVERED, DeliveryStatus.CANCELLED, DeliveryStatus.SKIPPED)) {
+        for (DeliveryStatus terminal : List.of(DeliveryStatus.DELIVERED, DeliveryStatus.CANCELLED)) {
             delivery.setStatus(terminal);
             ResponseStatusException ex = assertThrows(ResponseStatusException.class,
                     () -> deliveryController.deliverStop(1L, driverAuth));
             assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
         }
+    }
+
+    @Test
+    void testDeliverStopSuccessWhenPreviouslySkippedCompletesRouteWhenAllTerminal() {
+        route.setStatus(RouteStatus.IN_PROGRESS);
+        delivery.setStatus(DeliveryStatus.SKIPPED);
+        when(deliveryRepository.findById(1L)).thenReturn(Optional.of(delivery));
+
+        Delivery deliveredDelivery = new Delivery();
+        deliveredDelivery.setId(1L);
+        deliveredDelivery.setStatus(DeliveryStatus.DELIVERED);
+        when(deliveryRepository.findByRouteId(10L)).thenReturn(List.of(deliveredDelivery));
+
+        Authentication driverAuth = mockJwtAuth(driverId.toString(), "SCOPE_DRIVER");
+
+        ResponseEntity<Void> response = deliveryController.deliverStop(1L, driverAuth);
+
+        assertEquals(HttpStatus.NO_CONTENT, response.getStatusCode());
+        assertEquals(DeliveryStatus.DELIVERED, delivery.getStatus());
+        assertNotNull(delivery.getDeliveredAt());
+        assertEquals(RouteStatus.COMPLETED, route.getStatus());
+        assertNotNull(route.getFinalizedAt());
     }
 
     @Test

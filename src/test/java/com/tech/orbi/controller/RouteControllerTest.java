@@ -364,6 +364,42 @@ class RouteControllerTest {
         verify(routeService).saveOptimizedRoute(argThat(route -> {
             assertEquals(1, route.getTotalStops());
             return true;
-        }), argThat(deliveries -> deliveries.size() == 3));
+        }), argThat(deliveries -> {
+            assertEquals(3, deliveries.size());
+            assertEquals("Garagem Retorno", deliveries.get(2).getAddress());
+            assertEquals(3, deliveries.get(2).getOrder());
+            return true;
+        }));
+    }
+
+    @Test
+    void testOptimizeRouteWithDifferentEndLocationPersistsEndLocationAsLastDeliveryStop() {
+        LocationDto start = new LocationDto("Sede Principal", -22.9056, -47.0608);
+        LocationDto stop1 = new LocationDto("Cliente 1", -22.9100, -47.0700);
+        LocationDto stop2 = new LocationDto("Cliente 2", -22.9150, -47.0750);
+        LocationDto differentEnd = new LocationDto("Centro de Distribuição Norte", -22.8224, -47.0804);
+        List<LocationDto> stops = List.of(stop1, stop2);
+        List<LocationDto> expected = List.of(start, stop1, stop2, differentEnd);
+
+        RouteOptimizeRequestDto request = new RouteOptimizeRequestDto("Rota Retorno Diferente", null, stops, start, differentEnd, true);
+        when(routeService.findBestRoute(stops, start, differentEnd, true)).thenReturn(expected);
+
+        ResponseEntity<List<LocationDto>> response = routeController.postBestRoute(request, 0);
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals(4, response.getBody().size());
+        assertEquals("Centro de Distribuição Norte", response.getBody().get(3).address());
+
+        verify(routeService).saveOptimizedRoute(argThat(route -> {
+            assertEquals(2, route.getTotalStops()); // 4 - 2 = 2 paradas de entrega
+            return true;
+        }), argThat(deliveries -> {
+            assertEquals(4, deliveries.size());
+            // Verifica que o ponto de chegada diferente é adicionado no banco com order = 4
+            var lastDelivery = deliveries.get(3);
+            assertEquals("Centro de Distribuição Norte", lastDelivery.getAddress());
+            assertEquals(4, lastDelivery.getOrder());
+            return true;
+        }));
     }
 }
