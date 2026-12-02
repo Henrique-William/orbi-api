@@ -440,24 +440,36 @@ Recebe uma lista de coordenadas geográficas e endereços, consulta a matriz de 
 
 **Corpo da Requisição (Request Body):**
 > **Atenção:** O motorista (`driverId`) é atribuído no corpo da requisição uma única vez (fora da lista de paradas) e pode ser nulo (`null`). Se informado e válido, a rota é criada com status `ASSIGNED` e `assignedAt` preenchido. Caso seja nulo, a rota é criada com status `CREATED` e `assignedAt` como nulo. O número total de paradas é armazenado em `totalStops`.
+>
+> **Pontos de Partida e Chegada Diferentes (`startLocation`, `endLocation`, `separateReturn`):**
+> É possível definir um ponto de partida (`startLocation` ou `startPoint`) e um ponto de chegada/retorno diferente (`endLocation`, `endPoint`, `pontoChegada`, `differentEndLocation`). Quando um ponto de chegada diferente é configurado, a API otimiza o trajeto aberto entre a partida e o retorno, garantindo que o ponto de chegada seja sempre persistido como a última parada da rota no banco (`tb_deliveries`) com a respectiva ordem sequencial.
+> Os objetos de localização aceitam tanto `latitude`/`longitude` quanto `lat`/`lng`.
+
 ```json
 {
   "driverId": "a5e8f49a-6a2c-47bc-a521-4d10df3a4bc0",
+  "name": "Rota Operação Campinas",
+  "startLocation": {
+    "address": "CD Campinas - Av. das Nações Unidas, 1000",
+    "lat": -22.9056,
+    "lng": -47.0608
+  },
+  "endLocation": {
+    "address": "Filial Sumaré - Rodovia Anhanguera, km 110",
+    "lat": -22.8224,
+    "lng": -47.0804
+  },
+  "separateReturn": true,
   "locations": [
     {
-      "address": "Centro de Distribuição - Av. das Nações Unidas, 1000",
-      "latitude": -23.550520,
-      "longitude": -46.633308
-    },
-    {
       "address": "Entrega 1 - Rua Augusta, 500",
-      "latitude": -23.553200,
-      "longitude": -46.652800
+      "latitude": -22.9100,
+      "longitude": -47.0700
     },
     {
       "address": "Entrega 2 - Av. Paulista, 1500",
-      "latitude": -23.561414,
-      "longitude": -46.655881
+      "latitude": -22.9150,
+      "longitude": -47.0750
     }
   ]
 }
@@ -791,7 +803,36 @@ Altera o status da entrega para `CANCELLED`. Pode ser executado a qualquer momen
 
 ---
 
-#### 4.3 Listar Entregas por Rota (Get Deliveries by Route ID)
+#### 4.3 Pular Entrega (Skip Delivery)
+Permite ao motorista ou gestor pular temporariamente uma entrega cujo destinatário não estava disponível no momento da visita (ex: cliente ausente, portão fechado).
+
+- **Regra de Negócio de Skip:**
+  - **A rota NÃO é concluída:** A entrega adquire o status `SKIPPED`. A rota permanece ativa no status `IN_PROGRESS` até que esse endereço seja posteriormente completado (`DELIVERED`) ou cancelado (`CANCELLED`).
+  - **Reordenação Automática:** A entrega pulada passa automaticamente para o final da lista de entregas (imediatamente antes do ponto de retorno, caso a rota possua endpoint de chegada/retorno, ou no fim absoluto da rota). As entregas intermediárias subsequentes são reordenadas decrementando sua sequência (`order`).
+  - **Retomada de Entrega:** O motorista pode subsequentemente avançar o status da entrega pulada via `/next-status` (retomando para `IN_TRANSIT`), concluí-la via `/delivered` ou cancelá-la via `/cancel`.
+  - **Idempotência / Validação:** Não é possível pular uma entrega que já esteja `DELIVERED`, `CANCELLED` ou já se encontre `SKIPPED`.
+
+- **Método:** `PATCH`
+- **Caminho:** `/api/deliveries/{id}/skip`
+- **Autenticação:** Requer Role `DRIVER`, `ADMIN` ou `BASIC`.
+- **Headers:** `Authorization: Bearer <token>`, `Content-Type: application/json`
+
+**Corpo da Requisição (Opcional):**
+```json
+{
+  "details": "Cliente ausente no momento da tentativa; reagendado para o fim do itinerário."
+}
+```
+
+**Respostas:**
+- `204 No Content`: Entrega pulada e reordenada com sucesso.
+- `400 Bad Request`: Entrega já finalizada (`DELIVERED`/`CANCELLED`) ou já pulada (`SKIPPED`).
+- `403 Forbidden`: Sem permissão para alterar esta entrega.
+- `404 Not Found`: Entrega não encontrada.
+
+---
+
+#### 4.4 Listar Entregas por Rota (Get Deliveries by Route ID)
 Retorna todas as paradas/entregas vinculadas à rota informada por parâmetro de caminho.
 
 - **Método:** `GET`

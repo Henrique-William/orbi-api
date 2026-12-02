@@ -87,6 +87,15 @@ class DriverSkipCancelOwnershipE2eTest extends AbstractOrbiE2ETest {
 
         assertThat(deliveryRepository.findById(stop1.getId()).orElseThrow().getStatus()).isEqualTo(DeliveryStatus.SKIPPED);
         assertThat(deliveryRepository.findById(stop2.getId()).orElseThrow().getStatus()).isEqualTo(DeliveryStatus.CANCELLED);
+        assertThat(routeRepository.findById(route.getId()).orElseThrow().getStatus()).isEqualTo(RouteStatus.IN_PROGRESS);
+
+        // Finaliza entrega pulada cancelando-a para que a rota conclua
+        mockMvc.perform(patch("/api/deliveries/{id}/cancel", stop1.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + creator.jwt())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"details\":\"Finalizada\"}"))
+                .andExpect(status().isNoContent());
+
         assertThat(routeRepository.findById(route.getId()).orElseThrow().getStatus()).isEqualTo(RouteStatus.COMPLETED);
     }
 
@@ -108,6 +117,13 @@ class DriverSkipCancelOwnershipE2eTest extends AbstractOrbiE2ETest {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin.jwt())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"details\":\"Admin cancel\"}"))
+                .andExpect(status().isNoContent());
+
+        assertThat(routeRepository.findById(route.getId()).orElseThrow().getStatus()).isEqualTo(RouteStatus.IN_PROGRESS);
+
+        // Conclui parada pendente para finalizar a rota
+        mockMvc.perform(patch("/api/deliveries/{id}/delivered", stop1.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin.jwt()))
                 .andExpect(status().isNoContent());
 
         assertThat(routeRepository.findById(route.getId()).orElseThrow().getStatus()).isEqualTo(RouteStatus.COMPLETED);
@@ -298,7 +314,7 @@ class DriverSkipCancelOwnershipE2eTest extends AbstractOrbiE2ETest {
         dSkipped.setDetails("Pulado original");
         dSkipped = deliveryRepository.saveAndFlush(dSkipped);
 
-        for (Delivery terminal : new Delivery[]{dDelivered, dCancelled, dSkipped}) {
+        for (Delivery terminal : new Delivery[]{dDelivered, dCancelled}) {
             DeliveryStatus expectedStatus = terminal.getStatus();
             String expectedDetails = terminal.getDetails();
 
@@ -326,6 +342,11 @@ class DriverSkipCancelOwnershipE2eTest extends AbstractOrbiE2ETest {
             assertThat(persisted.getStatus()).isEqualTo(expectedStatus);
             assertThat(persisted.getDetails()).isEqualTo(expectedDetails);
         }
+
+        // Para entrega SKIPPED, skip subsequente retorna 400
+        mockMvc.perform(patch("/api/deliveries/{id}/skip", dSkipped.getId())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + driver.jwt()))
+                .andExpect(status().isBadRequest());
     }
 
     @Test

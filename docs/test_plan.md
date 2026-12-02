@@ -53,6 +53,8 @@ Este documento define a estratégia, matriz de cenários, procedimentos de execu
 | **DEL-15** | Acesso com Role `DRIVER` (`SCOPE_DRIVER`) | `PATCH /api/deliveries/{id}/next-status` ou `/cancel` | Token com `SCOPE_DRIVER` atribuído à rota | HTTP 204. Transição efetuada com sucesso (corrige erro 403 anterior). | Crítica |
 | **DEL-16** | Início Automático da Rota (`IN_PROGRESS`) | `PATCH /api/deliveries/{id}/next-status` | Rota em `ASSIGNED` e primeira entrega avança para `IN_TRANSIT` | Status da rota em `tb_routes` passa automaticamente para `IN_PROGRESS`. HTTP 204. | Crítica |
 | **DEL-17** | Listar Entregas por Rota | `GET /api/deliveries/route/{routeId}` | `routeId` existente | Retorna lista de `DeliveryDto` ordenados por `order` com coordenadas e status. HTTP 200. Se inexistente, HTTP 404. | Crítica |
+| **DEL-18** | Pular Entrega (Skip Delivery) e Reordenação | `PATCH /api/deliveries/{id}/skip` | Entrega ativa em rota com múltiplas paradas | Status da entrega torna-se `SKIPPED`. **Entrega é movida para o final da lista de entregas** (antes do retorno, caso haja). Entregas intermediárias subsequentes são decrementadas em `order`. **A rota NÃO é concluída**, permanecendo em `IN_PROGRESS` até que esse endereço seja finalizado (`DELIVERED` ou `CANCELLED`). HTTP 204. | Crítica |
+| **DEL-19** | Conclusão ou Cancelamento Posterior de Entrega Pulada | `PATCH /api/deliveries/{id}/delivered` ou `/cancel` | Entrega no status `SKIPPED` | Entrega transiciona para `DELIVERED` ou `CANCELLED`. Se todas as outras da rota estiverem finalizadas, a rota avança para `COMPLETED` com `finalized_at`. HTTP 204. | Crítica |
 
 ---
 
@@ -75,6 +77,7 @@ Este documento define a estratégia, matriz de cenários, procedimentos de execu
 | **ROU-13** | Persistência do Criador da Rota (`createdBy`) | `POST /api/route/optimize` | Chamada autenticada com token JWT | Coluna `created_by` da tabela `tb_routes` preenchida com o ID do usuário autenticado. Retornado no DTO como `createdBy`. | Crítica |
 | **ROU-14** | Cancelamento em Cascata de Deliveries | `PATCH /api/route/{id}/cancel` | Rota com entregas em `TO_BE_DELIVERED` e `IN_TRANSIT` | Todas as entregas associadas são atualizadas para `CANCELLED` no banco. Entregas `DELIVERED` são preservadas. HTTP 204. | Crítica |
 | **ROU-15** | Listar Entregas da Rota | `GET /api/route/{id}/deliveries` | `id` de rota existente | Retorna lista de `DeliveryDto` ordenados por `order`. HTTP 200. Se inexistente, HTTP 404. | Crítica |
+| **ROU-16** | Ponto de Chegada Diferente Persistido no Banco | `POST /api/route/optimize` | Body contendo `startLocation` e `endLocation` diferente (`separateReturn = true` ou coordenadas distintas, suportando `lat`/`lng` e aliases como `endPoint`) | Rota otimizada em caminho aberto. **O ponto de chegada diferente é adicionado e persistido no banco (`tb_deliveries`) como o último registro da rota (`order = N`)**. HTTP 200 com lista de paradas completa. | Crítica |
 
 ---
 

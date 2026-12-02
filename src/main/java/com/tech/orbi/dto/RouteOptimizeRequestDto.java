@@ -16,13 +16,13 @@ public record RouteOptimizeRequestDto(
         @JsonAlias({"locations", "stops"})
         List<LocationDto> locations,
 
-        @JsonAlias({"startLocation", "origin", "departure"})
+        @JsonAlias({"startLocation", "startPoint", "origin", "departure", "partida", "pontoPartida", "pontoDePartida", "start"})
         LocationDto startLocation,
 
-        @JsonAlias({"endLocation", "destination", "returnLocation", "arrival"})
+        @JsonAlias({"endLocation", "endPoint", "destination", "returnLocation", "arrival", "chegada", "retorno", "pontoChegada", "pontoDeChegada", "pontoRetorno", "pontoDeRetorno", "differentEndLocation", "differentArrivalLocation", "end"})
         LocationDto endLocation,
 
-        @JsonAlias({"separateReturn", "differentReturn"})
+        @JsonAlias({"separateReturn", "differentReturn", "isDifferentReturn", "hasDifferentReturn", "isSeparateReturn", "retornoDiferente", "hasSeparateReturn"})
         Boolean separateReturn
 ) {
     public RouteOptimizeRequestDto(String driverId, List<LocationDto> locations) {

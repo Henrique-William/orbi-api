@@ -1,6 +1,7 @@
 package com.tech.orbi.dto.ors;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import java.util.List;
@@ -11,12 +12,23 @@ public final class OrsDtos {
     private OrsDtos() {
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public record MatrixRequest(
             List<List<Double>> locations,
             List<String> metrics,
             String units,
-            @JsonProperty("resolve_locations") boolean resolveLocations
+            @JsonProperty("resolve_locations") boolean resolveLocations,
+            List<Integer> sources,
+            List<Integer> destinations
     ) {
+        public MatrixRequest(
+                List<List<Double>> locations,
+                List<String> metrics,
+                String units,
+                boolean resolveLocations
+        ) {
+            this(locations, metrics, units, resolveLocations, null, null);
+        }
     }
 
     public record MatrixResponse(Double[][] distances) {

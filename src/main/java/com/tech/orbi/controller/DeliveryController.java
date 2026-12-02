@@ -49,7 +49,7 @@ public class DeliveryController {
         }
 
         switch (delivery.getStatus()) {
-            case TO_BE_DELIVERED -> {
+            case TO_BE_DELIVERED, SKIPPED -> {
                 delivery.setStatus(DeliveryStatus.IN_TRANSIT);
                 delivery.setPickedUpAt(LocalDateTime.now());
             }
@@ -60,7 +60,7 @@ public class DeliveryController {
                 delivery.setStatus(DeliveryStatus.DELIVERED);
                 delivery.setDeliveredAt(LocalDateTime.now());
             }
-            case DELIVERED, CANCELLED, SKIPPED ->
+            case DELIVERED, CANCELLED ->
                     throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A entrega já foi finalizada.");
             default ->
                     throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Transição de status inválida.");
@@ -91,8 +91,8 @@ public class DeliveryController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A entrega já foi finalizada.");
         }
 
-        if (delivery.getStatus() == DeliveryStatus.CANCELLED || delivery.getStatus() == DeliveryStatus.SKIPPED) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Não é possível concluir uma entrega cancelada ou pulada.");
+        if (delivery.getStatus() == DeliveryStatus.CANCELLED) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Não é possível concluir uma entrega cancelada.");
         }
 
         delivery.setStatus(DeliveryStatus.DELIVERED);
@@ -127,10 +127,6 @@ public class DeliveryController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A entrega já está cancelada.");
         }
 
-        if (delivery.getStatus() == DeliveryStatus.SKIPPED) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Não é possível cancelar uma entrega que já foi pulada.");
-        }
-
         delivery.setStatus(DeliveryStatus.CANCELLED);
         if (body != null && body.details() != null && !body.details().isBlank()) {
             delivery.setDetails(body.details().trim());
@@ -157,21 +153,53 @@ public class DeliveryController {
         // Validação de segurança
         validateDriverOwnership(delivery, authentication);
 
-        if (delivery.getStatus() == DeliveryStatus.DELIVERED) {
+        if (delivery.getStatus() == DeliveryStatus.DELIVERED || delivery.getStatus() == DeliveryStatus.CANCELLED) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Não é possível pular uma entrega já finalizada.");
         }
 
-        if (delivery.getStatus() == DeliveryStatus.CANCELLED || delivery.getStatus() == DeliveryStatus.SKIPPED) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A entrega já se encontra finalizada.");
+        if (delivery.getStatus() == DeliveryStatus.SKIPPED) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A entrega já se encontra pulada.");
         }
 
         delivery.setStatus(DeliveryStatus.SKIPPED);
         if (body != null && body.details() != null && !body.details().isBlank()) {
             delivery.setDetails(body.details().trim());
         }
-        deliveryRepository.save(delivery);
 
-        updateRouteStatusOnDeliveryChange(delivery.getRoute());
+        Route route = delivery.getRoute();
+        if (route != null && route.getId() != null) {
+            List<Delivery> deliveries = deliveryRepository.findByRouteId(route.getId());
+            if (deliveries != null && deliveries.size() > 1) {
+                boolean hasReturnEndpoint = deliveries.size() >= 3
+                        && route.getTotalStops() != null
+                        && route.getTotalStops() == deliveries.size() - 2;
+
+                int targetOrder = hasReturnEndpoint ? (deliveries.size() - 1) : deliveries.size();
+                int currentOrder = delivery.getOrder();
+
+                if (currentOrder < targetOrder) {
+                    for (Delivery d : deliveries) {
+                        if (d.getId().equals(delivery.getId())) {
+                            d.setOrder(targetOrder);
+                            d.setStatus(DeliveryStatus.SKIPPED);
+                            if (body != null && body.details() != null && !body.details().isBlank()) {
+                                d.setDetails(body.details().trim());
+                            }
+                        } else if (d.getOrder() > currentOrder && d.getOrder() <= targetOrder) {
+                            d.setOrder(d.getOrder() - 1);
+                        }
+                    }
+                    deliveryRepository.saveAll(deliveries);
+                } else {
+                    deliveryRepository.save(delivery);
+                }
+            } else {
+                deliveryRepository.save(delivery);
+            }
+            updateRouteStatusOnDeliveryChange(route);
+        } else {
+            deliveryRepository.save(delivery);
+        }
 
         return ResponseEntity.noContent().build();
     }
@@ -186,8 +214,7 @@ public class DeliveryController {
         if (deliveries != null && !deliveries.isEmpty()) {
             boolean allFinalized = deliveries.stream()
                     .allMatch(d -> d.getStatus() == DeliveryStatus.DELIVERED
-                            || d.getStatus() == DeliveryStatus.CANCELLED
-                            || d.getStatus() == DeliveryStatus.SKIPPED);
+                            || d.getStatus() == DeliveryStatus.CANCELLED);
 
             if (allFinalized) {
                 route.setStatus(RouteStatus.COMPLETED);
@@ -237,9 +264,13 @@ public class DeliveryController {
     }
 
     @GetMapping("/route/{routeId}")
-    public ResponseEntity<List<DeliveryDto>> getDeliveriesByRouteId(@PathVariable Long routeId) {
+    public ResponseEntity<List<DeliveryDto>> getDeliveriesByRouteId(@PathVariable Long routeId, Authentication authentication) {
         if (!routeRepository.existsById(routeId)) {
             return ResponseEntity.notFound().build();
+        }
+
+        if (isDriver(authentication)) {
+            routeRepository.findById(routeId).ifPresent(route -> validateRouteAccess(route, authentication));
         }
 
         var deliveries = deliveryRepository.findByRouteId(routeId);
@@ -248,6 +279,45 @@ public class DeliveryController {
                 .toList();
 
         return ResponseEntity.ok(response);
+    }
+
+    public ResponseEntity<List<DeliveryDto>> getDeliveriesByRouteId(Long routeId) {
+        return getDeliveriesByRouteId(routeId, null);
+    }
+
+    private boolean isDriver(Authentication authentication) {
+        if (authentication == null || authentication.getAuthorities() == null) {
+            return false;
+        }
+        boolean isAdmin = authentication.getAuthorities().stream()
+                .anyMatch(a -> "SCOPE_ADMIN".equals(a.getAuthority()));
+        if (isAdmin) {
+            return false;
+        }
+        return authentication.getAuthorities().stream()
+                .anyMatch(a -> "SCOPE_DRIVER".equals(a.getAuthority()));
+    }
+
+    private void validateRouteAccess(Route route, Authentication authentication) {
+        if (!isDriver(authentication)) {
+            return;
+        }
+        if (!(authentication.getPrincipal() instanceof Jwt jwt)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Você não tem permissão para visualizar as entregas desta rota.");
+        }
+        UUID driverUserId;
+        try {
+            driverUserId = UUID.fromString(jwt.getSubject());
+        } catch (Exception e) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Token inválido ou sem identificador de usuário.");
+        }
+        boolean isAssigned = route.getDriver() != null
+                && route.getDriver().getUserId() != null
+                && route.getDriver().getUserId().equals(driverUserId);
+
+        if (!isAssigned) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Você não tem permissão para visualizar as entregas desta rota.");
+        }
     }
 
     private DeliveryDto toDeliveryDto(Delivery delivery) {
